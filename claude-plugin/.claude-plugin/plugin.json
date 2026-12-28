@@ -1,0 +1,11 @@
+{
+  "name": "condaa",
+  "version": "1.0.0",
+  "description": "지금 나눈 대화를 숏북(콘다의 짧은 전자책) 한 권으로 완성해 콘다(condaa.com)에 바로 출간합니다.",
+  "author": {
+    "name": "콘다 (condaa.com)"
+  },
+  "homepage": "https://condaa.com",
+  "license": "MIT",
+  "repository": "https://github.com/sounghochoi/condaa-shortbook-publish-skills"
+}

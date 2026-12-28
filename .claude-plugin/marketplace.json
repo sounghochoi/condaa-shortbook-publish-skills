@@ -1,0 +1,13 @@
+{
+  "name": "condaa",
+  "owner": {
+    "name": "콘다 (condaa.com)"
+  },
+  "plugins": [
+    {
+      "name": "condaa",
+      "source": "./claude-plugin",
+      "description": "대화를 숏북 한 권으로 완성해 콘다(condaa.com)에 바로 출간합니다."
+    }
+  ]
+}

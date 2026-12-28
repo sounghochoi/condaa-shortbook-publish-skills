@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "condaa": {
+      "type": "http",
+      "url": "https://ana.condaa.com/mcp"
+    }
+  }
+}
