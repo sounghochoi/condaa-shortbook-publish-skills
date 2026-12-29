@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """대화로 완성한 책 한 권을 아나 콘다에 출간한다.
 
+    python3 publish.py --login                   # 브라우저에서 콘다 로그인으로 연결(API 키 없이)
     python3 publish.py --me                      # 연결 확인: 저자, 기본 가격, 남은 토큰, 최근에 낸 책
     python3 publish.py book.json --check         # 형식 검사(보내지 않음)
     python3 publish.py book.json --send          # 출간하고 주소를 알려 준다
     python3 publish.py changes.json --update     # 이미 낸 책을 고쳐 다시 출간한다(changes.json 에 book 과 바꿀 항목만)
 
-API 키: https://ana.condaa.com/keys/ 에서 만든 cnd_… 값을 환경 변수 CONDAA_API_KEY 에 넣거나,
+연결: --login 이면 브라우저가 열리고, 콘다에 로그인해 "연결하기"를 누르면 끝난다(연결 정보는 스킬 폴더의 login.json).
+API 키: 사람이 옆에 없는 자동화에는 https://ana.condaa.com/keys/ 에서 만든 cnd_… 값을 환경 변수 CONDAA_API_KEY 에 넣거나,
 스킬 폴더의 key.env 에 CONDAA_API_KEY=cnd_… 한 줄로 넣는다. 값은 출력하지 않는다. 표준 라이브러리만 쓴다.
 """
 import base64
@@ -16,6 +18,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HOSTS = {"condaa": "https://ana.condaa.com"}
@@ -43,6 +46,7 @@ def _env_file_value(name):
 
 
 def find_key(env):
+    """API 키가 있으면 그것을, 없으면 --login 으로 받아 둔 연결을 쓴다."""
     names = [KEY_NAME]
     for n in names:
         for var in (n, n.upper()):
@@ -51,12 +55,120 @@ def find_key(env):
         v, where = _env_file_value(n)
         if v:
             return v, where
+    tok = login_token(env)
+    if tok:
+        return tok, "콘다 로그인"
     return "", ""
 
 
 def no_key(env):
-    return ("API 키가 아직 없어요. https://ana.condaa.com/keys/ 에서 API 키를 만든 뒤 "
-            "환경 변수 CONDAA_API_KEY 에 넣거나, 스킬 폴더의 key.env 에 CONDAA_API_KEY=cnd_… 한 줄로 넣어 주세요.")
+    return ("아직 콘다에 연결되지 않았어요. 아래 둘 중 하나로 연결해 주세요.\n"
+            "  1) python3 publish.py --login  : 브라우저가 열리면 콘다에 로그인하고 \"연결하기\"를 누릅니다.\n"
+            "  2) https://ana.condaa.com/keys/ 에서 API 키를 만들어 환경 변수 CONDAA_API_KEY 나 스킬 폴더의 key.env 에 CONDAA_API_KEY=cnd_… 로 넣습니다.")
+
+
+# ---- 콘다 로그인으로 연결(--login). 브라우저에서 사용자가 직접 허락하고, 이 스크립트는 그 결과만 받아 둔다 ----
+LOGIN_FILE = os.path.join(SKILL_DIR, "login.json")
+LOGIN_WAIT = 300
+
+
+def _http(url, data=None, form=False, timeout=30):
+    body, headers = None, {"Accept": "application/json", "User-Agent": "condaa-book-skill"}
+    if data is not None:
+        if form:
+            body = urllib.parse.urlencode(data).encode(); headers["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            body = json.dumps(data).encode(); headers["Content-Type"] = "application/json"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=headers), timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read().decode("utf-8") or "{}")
+        except ValueError:
+            return e.code, {}
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return 0, {"error": str(getattr(e, "reason", e))[:120]}
+
+
+def _save_login(d):
+    fd = os.open(LOGIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+
+
+def _load_login():
+    try:
+        return json.load(open(LOGIN_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def login_token(env):
+    """받아 둔 연결에서 쓸 수 있는 값을 꺼낸다. 시간이 다 되었으면 새로 받아 온다."""
+    d = _load_login()
+    if not d.get("access_token") or d.get("host") != HOSTS[env]:
+        return ""
+    if d.get("expires_at", 0) - 120 > time.time():
+        return d["access_token"]
+    if not d.get("refresh_token"):
+        return ""
+    status, out = _http(HOSTS[env] + "/oauth/token", {"grant_type": "refresh_token", "refresh_token": d["refresh_token"], "client_id": d.get("client_id", "")}, form=True)
+    if status != 200 or not out.get("access_token"):
+        return ""
+    d.update(access_token=out["access_token"], refresh_token=out.get("refresh_token", d["refresh_token"]), expires_at=time.time() + int(out.get("expires_in", 3600)))
+    _save_login(d)
+    return d["access_token"]
+
+
+def login(env, open_browser=True):
+    import hashlib, http.server, secrets, threading, webbrowser
+    base, got = HOSTS[env], {}
+
+    class Back(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            u = urllib.parse.urlsplit(self.path)
+            if u.path != "/callback":
+                self.send_response(404); self.end_headers(); return
+            got.update({k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()})
+            ok = "code" in got
+            msg = "콘다에 연결됐어요. 이 창을 닫고 돌아가세요." if ok else "연결을 취소했어요. 이 창을 닫아도 됩니다."
+            page = f'<!doctype html><html lang="ko"><meta charset="utf-8"><title>콘다</title><body style="font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0"><p>{msg}</p></body></html>'.encode("utf-8")
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(page))); self.end_headers(); self.wfile.write(page)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Back)
+    redirect = f"http://127.0.0.1:{srv.server_address[1]}/callback"
+    status, reg = _http(base + "/oauth/register", {"client_name": "Condaa book skill", "redirect_uris": [redirect]})
+    if status not in (200, 201) or not reg.get("client_id"):
+        srv.server_close(); print(f"연결을 시작하지 못했어요(HTTP {status}). 잠시 뒤 다시 해 주세요."); return 1
+    verifier, state = secrets.token_urlsafe(64), secrets.token_urlsafe(24)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    url = base + "/oauth/authorize?" + urllib.parse.urlencode({"response_type": "code", "client_id": reg["client_id"], "redirect_uri": redirect, "code_challenge": challenge,
+                                                             "code_challenge_method": "S256", "state": state, "scope": "book", "resource": base + "/mcp"})
+    print("브라우저에서 콘다에 로그인하고 \"연결하기\"를 눌러 주세요. 창이 열리지 않으면 아래 주소를 직접 여세요.\n\n  " + url + "\n", flush=True)
+    if open_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    end = time.time() + LOGIN_WAIT
+    while not got and time.time() < end:
+        time.sleep(0.3)
+    srv.shutdown(); srv.server_close()
+    if not got:
+        print("기다리는 시간이 지났어요. --login 을 다시 실행해 주세요."); return 1
+    if got.get("state") != state or "code" not in got:
+        print("연결하지 않았어요." + (f" ({got.get('error')})" if got.get("error") else "")); return 1
+    status, out = _http(base + "/oauth/token", {"grant_type": "authorization_code", "code": got["code"], "client_id": reg["client_id"], "redirect_uri": redirect, "code_verifier": verifier}, form=True)
+    if status != 200 or not out.get("access_token"):
+        print(f"연결을 마치지 못했어요(HTTP {status} {out.get('error', '')}). --login 을 다시 실행해 주세요."); return 1
+    _save_login({"host": base, "client_id": reg["client_id"], "access_token": out["access_token"], "refresh_token": out.get("refresh_token", ""), "expires_at": time.time() + int(out.get("expires_in", 3600))})
+    print("콘다에 연결됐어요. --me 로 확인할 수 있어요. 연결을 끊으려면 --logout, 또는 https://ana.condaa.com/keys/ 의 \"연결된 앱\"에서 끊습니다.")
+    return 0
 
 
 def which_env(args):
@@ -158,6 +270,14 @@ def main():
     args = sys.argv[1:]
     env = which_env(args)
     path = next((a for a in args if not a.startswith("--")), "")
+    if "--login" in args:
+        return login(env, open_browser="--no-browser" not in args)
+    if "--logout" in args:
+        try:
+            os.remove(LOGIN_FILE); print("이 컴퓨터의 연결 정보를 지웠어요.")
+        except OSError:
+            print("지울 연결 정보가 없어요.")
+        return 0
     if "--me" in args:
         key, where = find_key(env)
         if not key:

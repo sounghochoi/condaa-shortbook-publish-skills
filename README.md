@@ -44,13 +44,13 @@ ChatGPT, Claude 와 나눈 대화에는 오래 고민한 생각, 정리된 지�
 | 쓰는 곳 | 방법 | 필요한 것 |
 |---|---|---|
 | Claude (웹 · 데스크톱 · 모바일) | [커넥터](#claude) | 콘다 로그인 |
-| Claude Code · Codex | [스킬](#claude-code--codex) | API 키 |
+| Claude Code · Codex | [MCP 서버 또는 스킬](#claude-code--codex) | 콘다 로그인 |
 | ChatGPT | [스킬](#chatgpt) | API 키 |
 | 직접 만든 프로그램 · 자동화 | [REST API](https://ana.condaa.com/keys/docs/#rest) | API 키 |
 
 ## API 키 받기
 
-Claude 커넥터는 콘다 로그인만으로 연결되므로 이 단계가 필요 없습니다. Claude Code, Codex, ChatGPT, REST API 로 쓸 때만 API 키를 받습니다.
+Claude 와 Claude Code, Codex 는 콘다 로그인만으로 연결되므로 이 단계가 필요 없습니다. 브라우저를 띄울 수 없는 자동화나 ChatGPT 스킬, REST API 로 쓸 때만 API 키를 받습니다.
 
 1. **콘다에 가입하고 로그인합니다.** https://condaa.com/login
 2. **크리에이터로 등록합니다.** https://condaa.com/creator/join?next=ana
@@ -100,33 +100,45 @@ Claude 커넥터는 콘다 로그인만으로 연결되므로 이 단계가 필�
 
 ## Claude Code · Codex
 
-1. [API 키를 받습니다](#api-키-받기).
-2. 스킬을 내려받아 스킬 폴더에 넣습니다.
+API 키 없이 콘다 로그인으로 연결합니다. 둘 중 편한 쪽을 고르세요.
+
+### 방법 1. MCP 서버로 연결 (명령 한 줄)
+
+```bash
+claude mcp add --transport http condaa https://ana.condaa.com/mcp
+```
+
+Claude Code 에서 `/mcp` 를 열어 `condaa` 를 고르면 브라우저가 열립니다. 콘다에 로그인하고 **연결하기**를 누르면 끝납니다. 이제 "지금까지 대화 내용을 콘다에 책으로 출간해 줘"라고 하면 됩니다.
+
+### 방법 2. 스킬로 설치
+
+1. 스킬을 내려받아 스킬 폴더에 넣습니다.
    ```bash
    git clone https://github.com/sounghochoi/condaa-shortbook-publish-skills.git
    cp -r condaa-shortbook-publish-skills/skills/condaa-book ~/.claude/skills/
    ```
-3. 키를 넣습니다. 둘 중 하나면 됩니다.
+2. 콘다에 연결합니다. 브라우저가 열리면 콘다에 로그인하고 **연결하기**를 누릅니다.
    ```bash
-   export CONDAA_API_KEY=cnd_...
+   python3 ~/.claude/skills/condaa-book/scripts/publish.py --login
    ```
-   ```bash
-   cp ~/.claude/skills/condaa-book/key.env.example ~/.claude/skills/condaa-book/key.env
-   ```
-4. 연결을 확인합니다. 저자명, 기본 가격, 최근에 낸 책이 나오면 준비가 끝났습니다.
+3. 연결을 확인합니다. 저자명, 기본 가격, 최근에 낸 책이 나오면 준비가 끝났습니다.
    ```bash
    python3 ~/.claude/skills/condaa-book/scripts/publish.py --me
    ```
-5. "이 대화를 콘다에 책으로 내 줘"라고 합니다.
+4. "지금까지 대화 내용을 콘다에 책으로 출간해 줘"라고 합니다.
 
-스크립트는 파이썬 3 표준 라이브러리만 씁니다. 따로 설치할 것이 없습니다.
+스크립트는 파이썬 3 표준 라이브러리만 씁니다. 따로 설치할 것이 없습니다. 연결 정보는 스킬 폴더의 `login.json` 에 이 컴퓨터에서만 읽을 수 있게 저장됩니다.
 
 | 명령 | 하는 일 |
 |---|---|
+| `publish.py --login` | 브라우저에서 콘다 로그인으로 연결 |
+| `publish.py --logout` | 이 컴퓨터의 연결 정보 지우기 |
 | `publish.py --me` | 연결 확인 |
 | `publish.py book.json --check` | 형식 검사. 보내지 않습니다 |
 | `publish.py book.json --send` | 출간 |
 | `publish.py changes.json --update` | 낸 책 고치기 |
+
+브라우저를 띄울 수 없는 서버나 자동화에서는 [API 키](#api-키-받기)를 씁니다. 환경 변수 `CONDAA_API_KEY` 가 있으면 그것을 먼저 씁니다.
 
 ## ChatGPT
 
@@ -168,6 +180,7 @@ Claude 커넥터는 콘다 로그인만으로 연결되므로 이 단계가 필�
 
 - API 키는 비밀번호처럼 다룹니다. 대화창에 붙여 넣거나 저장소에 올리지 않습니다. `key.env` 는 `.gitignore` 에 들어 있습니다.
 - 키와 연결로 할 수 있는 일은 내 계정으로 숏북을 내고, 이렇게 낸 숏북을 고치는 것입니다. 로그인, 결제, 정산에는 쓰이지 않습니다.
+- 로그인으로 연결한 앱은 [아나 › API 키](https://ana.condaa.com/keys/)의 **연결된 앱**에서 언제든 끊을 수 있습니다.
 - 노출된 것 같으면 [아나 › API 키](https://ana.condaa.com/keys/)에서 그 키를 삭제하고 새로 만듭니다.
 - 출간하는 글의 저작권과 내용에 대한 책임은 계정 주인에게 있습니다.
 
