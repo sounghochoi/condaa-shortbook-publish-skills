@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 
-HOSTS = {"live": "https://ana.condaa.com"}
+HOSTS = {"condaa": "https://ana.condaa.com"}
 KEY_NAME = "condaa_api_key"
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV_FILES = [os.path.join(SKILL_DIR, "key.env"), os.path.join(SKILL_DIR, ".env"), ".env"]
@@ -60,7 +60,7 @@ def no_key(env):
 
 
 def which_env(args):
-    return "live"
+    return "condaa"
 
 
 def call(env, key, path, data=None, timeout=90):
