@@ -6,12 +6,17 @@
     python3 publish.py book.json --check         # 형식 검사(보내지 않음)
     python3 publish.py book.json --send          # 출간하고 주소를 알려 준다
     python3 publish.py changes.json --update     # 이미 낸 책을 고쳐 다시 출간한다(changes.json 에 book 과 바꿀 항목만)
+    python3 publish.py --guide [figures|edit]    # 책 쓰기 안내(서버에서 받는다)
+    python3 publish.py --read <책 주소> [글 번호]  # 낸 책의 목차, 또는 글 하나의 본문
+
+그림: cover.image_path 에 표지 파일 경로를, 본문에는 ![설명](그림파일경로 "캡션") 처럼 내 컴퓨터의 파일 경로를 적으면 스크립트가 올려서 넣는다.
 
 연결: --login 이면 브라우저가 열리고, 콘다에 로그인해 "연결하기"를 누르면 끝난다(연결 정보는 스킬 폴더의 login.json).
 API 키: 사람이 옆에 없는 자동화에는 https://ana.condaa.com/keys/ 에서 만든 cnd_… 값을 환경 변수 CONDAA_API_KEY 에 넣거나,
 스킬 폴더의 key.env 에 CONDAA_API_KEY=cnd_… 한 줄로 넣는다. 값은 출력하지 않는다. 표준 라이브러리만 쓴다.
 """
 import base64
+import hashlib
 import json
 import os
 import re
@@ -204,11 +209,72 @@ def normalize(book):
     cover = dict(b.get("cover") or {})
     path = cover.pop("image_path", "") or b.pop("cover_image_path", "")
     if path:
-        with open(os.path.expanduser(path), "rb") as f:
-            cover["image_base64"] = base64.b64encode(f.read()).decode("ascii")
+        cover["_path"] = os.path.expanduser(path)   # 보낼 때 올린다(attach)
     b["cover"] = cover
     b.setdefault("client", "claude-skill")
     return b
+
+
+def put_file(url, path):
+    """올리는 주소에 그림 파일을 그대로 보낸다. 반환 (성공 여부, 글)."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        req = urllib.request.Request(url, data=raw, method="PUT", headers={"Content-Type": "application/octet-stream", "User-Agent": "condaa-book-skill/4"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return True, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        try:
+            return False, json.loads(e.read().decode("utf-8", "replace")).get("message", f"HTTP {e.code}")
+        except ValueError:
+            return False, f"HTTP {e.code}"
+    except (urllib.error.URLError, OSError) as e:
+        return False, str(getattr(e, "reason", e))[:120]
+
+
+_LOCAL_IMG = re.compile(r'(!\[[^\]\n]*\]\(\s*)([^\s)"]+)')
+
+
+def attach(env, key, b):
+    """내 컴퓨터의 그림 파일을 콘다에 올리고 원고의 자리를 바꾼다: 표지(cover.image_path)와 본문의 ![설명](파일경로). 반환: 알릴 글 목록."""
+    said = []
+    cover = b.get("cover") or {}
+    path = cover.pop("_path", "")
+    if path:
+        if not os.path.isfile(path):
+            said.append(f"표지 파일을 찾지 못했어요: {path} (표지 없이 보냅니다. 콘다가 그려요)")
+        else:
+            status, d = call(env, key, "/api/book/cover", {}, timeout=30)
+            ok, msg = put_file(d["upload_url"], path) if d.get("ok") else (False, d.get("message", ""))
+            if ok:
+                cover["upload_id"] = d["upload_id"]
+            elif os.path.getsize(path) <= 3 * 1024 * 1024:   # 올리는 길이 막혀 있으면 글자로 바꿔 보낸다(3MB 까지)
+                with open(path, "rb") as f:
+                    cover["image_base64"] = base64.b64encode(f.read()).decode("ascii")
+            else:
+                said.append(f"표지 그림을 올리지 못했어요({msg}). 표지 없이 보냅니다")
+    done = {}
+
+    def one(m):
+        ref = m.group(2)
+        if re.match(r"(?i)(https?:|condaa-image:|ana-img:|image:|data:|#)", ref):
+            return m.group(0)
+        p = os.path.expanduser(urllib.parse.unquote(ref))
+        if not os.path.isfile(p):
+            return m.group(0)
+        if ref not in done:
+            status, d = call(env, key, "/api/book/image", {}, timeout=30)
+            ok, msg = put_file(d["upload_url"], p) if d.get("ok") else (False, d.get("message", ""))
+            done[ref] = "condaa-image:" + d["image_id"] if ok else ""
+            if not ok:
+                said.append(f"본문 그림을 올리지 못했어요: {ref} ({msg})")
+        return m.group(1) + done[ref] if done[ref] else m.group(0)
+    for key_name in ("pieces", "chapters", "piece_edits"):
+        for pc in b.get(key_name) or []:
+            for f in ("markdown", "text", "replace"):
+                if isinstance(pc, dict) and isinstance(pc.get(f), str) and "](" in pc[f]:
+                    pc[f] = _LOCAL_IMG.sub(one, pc[f])
+    return said
 
 
 def check(b):
@@ -253,7 +319,7 @@ def check(b):
     cov = b.get("cover") or {}
     summary = {"제목": title, "가격": f"{b.get('price_con')}콘" if b.get("price_con") else "지난 책과 같은 가격", "분류": b.get("category"), "해시태그": tags, "글": len(pieces), "본문 글자 수": total,
                "저자": a.get("name") or "지난 책과 같은 저자",
-               "표지": "보낸 그림" if (cov.get("image_base64") or cov.get("url")) else "콘다가 그림(토큰이 모자라면 기본 표지)", "목차": toc}
+               "표지": "보낸 그림" if (cov.get("image_base64") or cov.get("url") or cov.get("_path") or cov.get("upload_id")) else "콘다가 그림(토큰이 모자라면 기본 표지)", "목차": toc}
     return errs, summary
 
 
@@ -287,6 +353,16 @@ def main():
             print(f"서버가 안내를 주지 않았어요(HTTP {e.code}). 잠시 뒤 다시 해 주세요."); return 1
         except (urllib.error.URLError, OSError) as e:
             print(f"안내를 받아 오지 못했어요({str(getattr(e, 'reason', e))[:80]}). 실행 환경의 바깥 접속 허용 목록에 ana.condaa.com 을 넣어 주세요."); return 1
+    if "--read" in args:   # 낸 책의 목차(글 번호·제목·글자 수·hash), 글 번호를 붙이면 그 글의 본문
+        key, where = find_key(env)
+        if not key:
+            print(no_key(env)); return 2
+        rest = [a for a in args if not a.startswith("--")]
+        if not rest:
+            print("책 주소를 적어 주세요: --read https://condaa.com/product/each/12345 [글 번호]"); return 2
+        q = "book=" + urllib.parse.quote(rest[0], safe="") + (f"&piece={int(rest[1])}" if len(rest) > 1 and rest[1].isdigit() else "")
+        status, d = call(env, key, "/api/book/read?" + q, timeout=60)
+        print(json.dumps(d, ensure_ascii=False, indent=2)); return 0 if d.get("ok") else 1
     if "--me" in args:
         key, where = find_key(env)
         if not key:
@@ -312,7 +388,12 @@ def main():
         return 0
     if not path:
         print(__doc__); return 2
-    book = normalize(json.load(open(path, encoding="utf-8")))
+    try:
+        book = normalize(json.load(open(path, encoding="utf-8")))
+    except OSError:
+        print(f"파일을 찾지 못했어요: {path}"); return 2
+    except ValueError as e:
+        print(f"JSON 형식이 맞지 않아요: {path} ({e})"); return 2
     if "--update" in args:
         return update(env, book)
     errs, summary = check(book)
@@ -324,12 +405,16 @@ def main():
     key, _where = find_key(env)
     if not key:
         print("\n" + no_key(env)); return 2
-    book.setdefault("request_id", "skill-" + str(abs(hash(json.dumps(book, ensure_ascii=False, sort_keys=True))))[:16])
-    status, d = call(env, key, "/api/book", book)
+    book.setdefault("request_id", "skill-" + hashlib.sha256(json.dumps(book, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:20])   # 같은 원고를 다시 보내도 책이 두 권 생기지 않게
+    said = attach(env, key, book)
+    status, d = call(env, key, "/api/book", book, timeout=180)
+    if status == 0:
+        print("\n" + d.get("message", "") + "\n보내는 중에 끊겼다면 책이 이미 만들어지고 있을 수 있어요. 같은 파일로 --send 를 한 번 더 하면 그 책을 이어서 확인합니다(책이 두 권 생기지 않아요)."); return 1
     if status == 404:
         print("\n서버에서 원고 창구를 찾지 못했어요. 잠시 뒤 다시 해 주세요."); return 1
     if not d.get("ok"):
         print(f"\n받지 않았어요: [{d.get('code')}] {d.get('message')}" + (f" (항목: {d['field']})" if d.get("field") else "") + show(d)); return 1
+    d["notes"] = said + list(d.get("notes") or [])
     return wait(env, key, d)
 
 
@@ -345,9 +430,14 @@ def update(env, book):
         book.pop("author", None)
     if not (book.get("cover") or {}):
         book.pop("cover", None)
-    status, d = call(env, key, "/api/book/update", book)
+    cover = book.get("cover") or {}
+    if cover.get("image_path"):
+        cover["_path"] = os.path.expanduser(cover.pop("image_path"))
+    said = attach(env, key, book)
+    status, d = call(env, key, "/api/book/update", book, timeout=180)
     if not d.get("ok"):
         print(f"고치지 못했어요: [{d.get('code')}] {d.get('message')}" + (f" (항목: {d['field']})" if d.get("field") else "") + show(d)); return 1
+    d["notes"] = said + list(d.get("notes") or [])
     return wait(env, key, d, "수정본 출간 완료")
 
 
@@ -358,13 +448,17 @@ def wait(env, key, d, done="출간 완료"):
         if d.get("status") != "working":
             break
         time.sleep(6)
-        status, d = call(env, key, f"/api/book/{job}", timeout=30)
+        status, nd = call(env, key, f"/api/book/{job}", timeout=30)
+        if status == 200 and nd.get("ok"):   # 확인 요청이 한 번 끊기거나 잠깐 막혀도(429·5xx) 책은 만들어지고 있다: 계속 기다린다
+            d = nd
     if d.get("status") == "published":
         cover = {"received": "보낸 그림", "drawn": "아나가 그림", "typography": "기본 표지"}.get(d.get("cover"), d.get("cover") or "")
         cover = cover if cover != "kept" else "그대로"
         print(f"\n{done}: {d['url']}\n《{d.get('title', '')}》 · {d.get('author', '')} · {d.get('price_con', 0):,}콘 · 표지: {cover}{show(d)}\n아나에서 직접 고치기: {d['edit_url']}")
         if d.get("cover_url"):
             print("표지 그림: " + d["cover_url"])
+        if d.get("pieces"):   # 다음에 고칠 때 쓴다: 저장해 둔 원고의 글과 hash 가 같으면 지금 책과 같은 글이다
+            print("글 hash: " + ", ".join(f"{x.get('index')}:{x.get('hash')}" for x in d["pieces"]))
         if d.get("more"):
             print("함께 권할 것:")
             for m in d["more"]:

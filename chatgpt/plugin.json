@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "condaa-book",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "description": "대화를 숏북(콘다의 짧은 전자책) 한 권으로 완성해 콘다(condaa.com)에 출간하고 고칩니다."
 }

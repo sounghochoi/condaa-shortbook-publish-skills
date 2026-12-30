@@ -28,7 +28,9 @@ python3 scripts/publish.py --guide
 | `condaa_publish_book` | `book.json` 을 쓰고 `python3 scripts/publish.py book.json --send` |
 | `condaa_update_book` | `changes.json` 을 쓰고 `python3 scripts/publish.py changes.json --update` |
 | `condaa_get_status` | 스크립트가 끝날 때까지 알아서 확인한다 |
-| 표지 그림 | 만든 파일의 경로를 `cover.image_path` 에 넣는다(스크립트가 보낸다). 주소가 있으면 `cover.url` |
+| `condaa_get_book` | `python3 scripts/publish.py --read <책 주소> [글 번호]` |
+| 표지 그림(`condaa_cover_upload`, `cover_file`) | 만든 파일의 경로를 `cover.image_path` 에 넣는다(스크립트가 올린다). 주소가 있으면 `cover.url` |
+| 본문 그림(`condaa_image_upload`, `image_files`) | 본문에 `![설명](그림파일경로 "캡션")` 처럼 파일 경로를 적는다(스크립트가 올려서 넣는다). 주소가 있으면 `![설명](https://… "캡션")` |
 
 ## book.json
 
@@ -88,5 +90,8 @@ python3 scripts/publish.py changes.json --update
 | `daily_limit` | 오늘 낼 수 있는 권수를 다 씀 | 내일 다시 |
 | `unauthorized` | API 키가 없거나 삭제된 키 | 아나의 API 키 메뉴에서 새로 만들어 넣는다 |
 | `no_network` | 서버에 닿지 못함 | 실행 환경의 바깥 접속 허용 목록에 `ana.condaa.com` 을 넣는다 |
+| `stale` | 고치려는 글이 그사이 바뀜 | `--read` 로 지금 글을 다시 받아 고친다 |
+| `rate_limited` | 요청이 너무 잦음 | 잠시 뒤 다시 |
+| `paused`, `not_allowed` | 지금은 이 기능을 쓸 수 없음 | `message` 를 사용자에게 전한다 |
 
 같은 책을 두 번 보내면 새로 만들지 않고 먼저 낸 책의 주소가 돌아옵니다.
