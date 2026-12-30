@@ -28,7 +28,7 @@ ENV_FILES = [os.path.join(SKILL_DIR, "key.env"), os.path.join(SKILL_DIR, ".env")
 CATEGORIES = ["소설ㆍ시ㆍ에세이ㆍ자기계발", "인문ㆍ역사ㆍ문화ㆍ예술", "경제ㆍ경영ㆍ정치ㆍ사회", "과학ㆍ컴퓨터ㆍ기술ㆍ공학",
               "가정ㆍ육아ㆍ건강ㆍ요리", "여행ㆍ스포츠ㆍ실용ㆍ종교", "취업ㆍ수험서ㆍ외국어ㆍ기타"]
 PRICES = (100, 1000)
-PIECE_MIN, PIECE_MAX, BOOK_MAX = 300, 20000, 200000
+PIECE_MIN, PIECE_MAX, BOOK_MAX, PIECES_MAX = 20, 40000, 200000, 60
 
 
 def _env_file_value(name):
@@ -212,48 +212,48 @@ def normalize(book):
 
 
 def check(b):
-    """서버와 같은 규칙으로 미리 본다(서버가 다시 검사한다)."""
+    """보내기 전에 크게 어긋난 것만 미리 본다. 자세한 검사는 서버가 하고, 맞지 않으면 무엇을 고칠지 알려 준다."""
     errs = []
     title = str(b.get("title") or "").strip()
     if not title or len(title) > 60:
         errs.append("title: 제목은 1~60자")
     ab = str(b.get("abstract") or "").strip()
-    if not 100 <= len(ab) <= 3000:
-        errs.append("abstract: 소개글은 100~3,000자")
+    if not 30 <= len(ab) <= 3000:
+        errs.append("abstract: 소개글은 30~3,000자")
     if isinstance(b.get("price_con"), str) and b["price_con"].replace(",", "").strip().isdigit():
         b["price_con"] = int(b["price_con"].replace(",", "").strip())
     if b.get("price_con") not in PRICES + (None, ""):
         errs.append("price_con: 100 또는 1000(비워 두면 지난 책과 같은 가격)")
-    if b.get("category") not in CATEGORIES:
-        errs.append("category: 다음 중 하나를 글자 그대로 — " + " / ".join(CATEGORIES))
     tags = [t for t in (b.get("tags") or []) if str(t).strip()]
-    if not 2 <= len(tags) <= 8:
-        errs.append("tags: 해시태그는 2~8개")
-    pieces = b.get("pieces") or []
-    kinds = [p.get("type", "chapter") for p in pieces]
-    if kinds.count("chapter") < 1 or kinds.count("prologue") > 1 or kinds.count("epilogue") > 1:
-        errs.append("pieces: 장(chapter)은 하나 이상, 프롤로그·에필로그는 하나씩까지")
-    if ("prologue" in kinds and kinds[0] != "prologue") or ("epilogue" in kinds and kinds[-1] != "epilogue"):
-        errs.append("pieces: 프롤로그는 맨 앞, 에필로그는 맨 뒤")
+    if not tags:
+        errs.append("tags: 해시태그를 하나 이상(3~5개 권장)")
+    pieces = b.get("pieces") or b.get("chapters") or []
+    if not pieces:
+        errs.append("pieces: 책에 실을 글이 없어요")
+    if len(pieces) > PIECES_MAX:
+        errs.append(f"pieces: 글은 {PIECES_MAX}개까지(지금 {len(pieces)}개)")
     total, toc, n = 0, [], 0
     for i, p in enumerate(pieces, 1):
-        t = str(p.get("title") or "").strip(); md = str(p.get("markdown") or "").strip()
+        t = str(p.get("title") or "").strip(); md = str(p.get("markdown") or p.get("text") or "").strip()
         if not t:
             errs.append(f"pieces[{i}].title: 제목이 없어요")
         if not PIECE_MIN <= len(md) <= PIECE_MAX:
             errs.append(f"pieces[{i}].markdown: {PIECE_MIN:,}~{PIECE_MAX:,}자(지금 {len(md):,}자)")
         total += len(md)
         k = p.get("type", "chapter")
-        if k == "chapter":
-            n += 1; toc.append(f"{n}. {t}")
+        if k == "prologue" and i == 1:
+            toc.append("앞글 · " + t)
+        elif k == "epilogue" and i == len(pieces):
+            toc.append("맺음글 · " + t)
         else:
-            toc.append(("프롤로그 · " if k == "prologue" else "에필로그 · ") + t)
+            n += 1; toc.append(f"{n}. {t}")
     if total > BOOK_MAX:
         errs.append(f"본문 전체는 {BOOK_MAX:,}자까지(지금 {total:,}자)")
     a = b.get("author") or {}
-    summary = {"제목": title, "가격": f"{b.get('price_con')}콘" if b.get("price_con") else "지난 책과 같은 가격", "분류": b.get("category"), "해시태그": tags, "조각": len(pieces), "본문 글자 수": total,
+    cov = b.get("cover") or {}
+    summary = {"제목": title, "가격": f"{b.get('price_con')}콘" if b.get("price_con") else "지난 책과 같은 가격", "분류": b.get("category"), "해시태그": tags, "글": len(pieces), "본문 글자 수": total,
                "저자": a.get("name") or "지난 책과 같은 저자",
-               "표지": "보낸 그림" if (b.get("cover") or {}).get("image_base64") else "아나가 그림(토큰이 모자라면 기본 표지)", "목차": toc}
+               "표지": "보낸 그림" if (cov.get("image_base64") or cov.get("url")) else "콘다가 그림(토큰이 모자라면 기본 표지)", "목차": toc}
     return errs, summary
 
 
@@ -278,6 +278,15 @@ def main():
         except OSError:
             print("지울 연결 정보가 없어요.")
         return 0
+    if "--guide" in args:   # 책 쓰기 안내는 서버에서 받는다(늘 최신). --guide figures: 표·수식·그림, --guide edit: 낸 책 고치기
+        topic = path if path in ("figures", "edit") else ""
+        try:
+            with urllib.request.urlopen(urllib.request.Request(HOSTS[env] + "/api/book/guide" + (f"?topic={topic}" if topic else ""), headers={"User-Agent": "condaa-book-skill/4"}), timeout=30) as r:
+                print(r.read().decode("utf-8", "replace")); return 0
+        except urllib.error.HTTPError as e:
+            print(f"서버가 안내를 주지 않았어요(HTTP {e.code}). 잠시 뒤 다시 해 주세요."); return 1
+        except (urllib.error.URLError, OSError) as e:
+            print(f"안내를 받아 오지 못했어요({str(getattr(e, 'reason', e))[:80]}). 실행 환경의 바깥 접속 허용 목록에 ana.condaa.com 을 넣어 주세요."); return 1
     if "--me" in args:
         key, where = find_key(env)
         if not key:
@@ -293,6 +302,11 @@ def main():
         da, dp = d.get("default_author") or "", d.get("default_price_con")
         print("저자명: " + (", ".join(n + ("(기본)" if n == da else "") for n in names) if names else "아직 없음 → 첫 책에 저자명과 저자 소개를 함께 보낸다"))
         print("가격: " + (f"기본 {dp:,}콘(지난 책과 같게). 바꾸려면 price_con 에 100 또는 1000" if dp else "아직 정한 적 없음 → 첫 책에 100콘 또는 1,000콘을 정한다"))
+        an = d.get("author_notes") or {}
+        if an.get("intro"):
+            print("저자 소개: " + an["intro"].replace("\n", " ")[:800])
+        if an.get("memo"):
+            print("저자 메모(글투 참고): " + an["memo"].replace("\n", " ")[:2000])
         for bk in d.get("recent_books") or []:
             print(f"최근 책: {bk['title']} · {bk['price_con']:,}콘 · {bk['url']}")
         return 0
